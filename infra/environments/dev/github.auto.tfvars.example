@@ -1,0 +1,6 @@
+github_owner      = "YOUR_GITHUB_OWNER"
+github_repository = "YOUR_REPOSITORY"
+github_branch     = "main"
+
+# 기존 Provider가 있으면 false
+create_github_oidc_provider = true

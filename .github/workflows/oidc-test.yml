@@ -1,0 +1,171 @@
+name: AWS OIDC Authentication Test
+
+# 수동 실행 전용
+on:
+  workflow_dispatch:
+
+# 기본 권한 최소화
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  oidc-test:
+    name: Verify GitHub OIDC and AWS IAM
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    # main 브랜치에서만 실행
+    if: github.ref == 'refs/heads/main'
+
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      EXPECTED_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+      AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+      ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+      ECS_CLUSTER: ${{ vars.ECS_CLUSTER }}
+      ECS_SERVICE: ${{ vars.ECS_SERVICE }}
+
+    steps:
+      # ====================================
+      # 1. OIDC Claims 검증
+      # ====================================
+
+      - name: Verify OIDC Claims
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 <<'PYTHON'
+          import os
+          import json
+          import base64
+          import urllib.request
+
+          request_url = (
+              os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+              + "&audience=sts.amazonaws.com"
+          )
+
+          request = urllib.request.Request(
+              request_url,
+              headers={
+                  "Authorization": (
+                      "Bearer "
+                      + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
+                  )
+              }
+          )
+
+          with urllib.request.urlopen(request, timeout=15) as response:
+              token = json.load(response)["value"]
+
+          # JWT Payload 확인
+          # 서명 검증은 이후 AWS STS에서 수행
+          payload = token.split(".")[1]
+          payload += "=" * (-len(payload) % 4)
+
+          claims = json.loads(
+              base64.urlsafe_b64decode(payload)
+          )
+
+          expected = {
+              "iss": "https://token.actions.githubusercontent.com",
+              "aud": "sts.amazonaws.com",
+              "sub": (
+                  f"repo:{os.environ['GITHUB_REPOSITORY']}"
+                  ":ref:refs/heads/main"
+              ),
+              "repository": os.environ["GITHUB_REPOSITORY"],
+              "ref": "refs/heads/main",
+          }
+
+          # 토큰 전체를 출력하지 않고
+          # 검증에 필요한 Claims만 출력
+          for key, expected_value in expected.items():
+              actual = claims.get(key)
+
+              print(f"{key}: {actual}")
+
+              if actual != expected_value:
+                  raise SystemExit(
+                      f"OIDC claim mismatch: {key}"
+                  )
+
+          print("All OIDC claims verified successfully.")
+          PYTHON
+
+      # ====================================
+      # 2. AWS STS 임시 자격 증명 발급
+      # ====================================
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: github-oidc-test
+          role-duration-seconds: 900
+          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
+          unset-current-credentials: true
+
+      # ====================================
+      # 3. AWS 인증 결과 검증
+      # ====================================
+
+      - name: Verify AWS Identity
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          aws sts get-caller-identity
+
+          ACTUAL_ACCOUNT_ID=$(aws sts get-caller-identity \
+            --query Account \
+            --output text)
+
+          if [ "$ACTUAL_ACCOUNT_ID" != "$EXPECTED_ACCOUNT_ID" ]; then
+            echo "Unexpected AWS account"
+            exit 1
+          fi
+
+          echo "AWS account verified successfully."
+
+      # ====================================
+      # 4. ECR 접근 권한 검증
+      # ====================================
+
+      - name: Verify ECR Access
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          aws ecr describe-images \
+            --repository-name "$ECR_REPOSITORY" \
+            --query 'imageDetails[].{Tags:imageTags,Digest:imageDigest}' \
+            --output table
+
+      # ====================================
+      # 5. ECS 접근 권한 검증
+      # ====================================
+
+      - name: Verify ECS Access
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          aws ecs describe-services \
+            --cluster "$ECS_CLUSTER" \
+            --services "$ECS_SERVICE" \
+            --query 'services[].{Name:serviceName,Status:status,Running:runningCount,Desired:desiredCount}' \
+            --output table
+
+      # ====================================
+      # 6. 결과 출력
+      # ====================================
+
+      - name: Authentication Test Completed
+        run: |
+          echo "GitHub OIDC authentication successful."
+          echo "AWS IAM access verified."
+          echo "ECR and ECS access verified."
