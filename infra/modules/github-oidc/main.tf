@@ -206,14 +206,13 @@ data "aws_iam_policy_document" "github_deploy" {
     sid    = "DescribeTaskDefinition"
     effect = "Allow"
 
-    actions = [
-      "ecs:DescribeTaskDefinition"
-    ]
+    # ECS Task Definition 상세 조회 권한
+    actions = ["ecs:DescribeTaskDefinition"]
 
-    # 참조: locals.task_definition_arn
-    resources = [
-      local.task_definition_arn
-    ]
+    # 해당 Action은 리소스 수준 권한 제한을 지원하지 않는다.
+    # 따라서 특정 Task Definition ARN 대신 "*"를 사용한다.
+    # 조회 권한만 허용하며 수정 및 삭제 권한은 포함하지 않는다.
+    resources = ["*"]
   }
 
   # 지정된 ECS Service 조회 및 배포
