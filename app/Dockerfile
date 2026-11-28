@@ -5,6 +5,14 @@
 # [수정 가능] 프로젝트에서 사용하는 Python 버전
 FROM python:3.12-slim AS builder
 
+# Debian security updates
+# 베이스 이미지에 포함된 취약한 OS 패키지를 업데이트한다.
+# 업데이트 후 APT 목록을 삭제하여 이미지 크기를 줄인다.
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && rm -rf /var/lib/apt/lists/*
+
+
 WORKDIR /build
 
 # Python 가상환경 생성
@@ -23,6 +31,14 @@ RUN pip install --no-cache-dir -r requirements.txt
 # ==========================================
 
 FROM python:3.12-slim AS runtime
+
+# Debian security updates
+# 베이스 이미지에 포함된 취약한 OS 패키지를 업데이트한다.
+# 업데이트 후 APT 목록을 삭제하여 이미지 크기를 줄인다.
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && rm -rf /var/lib/apt/lists/*
+
 
 # Python 캐시 파일 생성 방지
 ENV PYTHONDONTWRITEBYTECODE=1
