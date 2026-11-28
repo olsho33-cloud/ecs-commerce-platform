@@ -22,6 +22,7 @@ jobs:
       AWS_REGION: ${{ vars.AWS_REGION }}
       EXPECTED_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
       AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+      EXPECTED_OIDC_SUBJECT: ${{ vars.AWS_OIDC_SUBJECT }}
       ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
       ECS_CLUSTER: ${{ vars.ECS_CLUSTER }}
       ECS_SERVICE: ${{ vars.ECS_SERVICE }}
@@ -72,10 +73,7 @@ jobs:
           expected = {
               "iss": "https://token.actions.githubusercontent.com",
               "aud": "sts.amazonaws.com",
-              "sub": (
-                  f"repo:{os.environ['GITHUB_REPOSITORY']}"
-                  ":ref:refs/heads/main"
-              ),
+              "sub": os.environ["EXPECTED_OIDC_SUBJECT"],
               "repository": os.environ["GITHUB_REPOSITORY"],
               "ref": "refs/heads/main",
           }

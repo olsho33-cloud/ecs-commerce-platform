@@ -32,6 +32,10 @@ variable "create_github_oidc_provider" {
 module "github_oidc" {
   source = "../../modules/github-oidc"
 
+  # 참조: github_subject.tf의 github_oidc_subject 변수
+  # 실제 GitHub OIDC Subject를 IAM Trust Policy에 전달
+  github_oidc_subject = var.github_oidc_subject
+
   # 참조: locals.tf의 local.name_prefix
   name_prefix = local.name_prefix
 

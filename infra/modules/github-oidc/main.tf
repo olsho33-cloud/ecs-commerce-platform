@@ -19,7 +19,7 @@ locals {
 
   # 참조: variables.tf의 GitHub 계정, Repository, Branch
   # 지정된 Repository의 지정 브랜치만 인증 허용
-  oidc_subject = "repo:${var.github_owner}/${var.github_repository}:ref:refs/heads/${var.github_branch}"
+  oidc_subject = var.github_oidc_subject
 
   # 참조: 신규 OIDC Provider 또는 기존 Provider ARN
   # create_oidc_provider 값에 따라 선택

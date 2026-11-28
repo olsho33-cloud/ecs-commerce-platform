@@ -2,5 +2,8 @@ github_owner      = "YOUR_GITHUB_OWNER"
 github_repository = "YOUR_REPOSITORY"
 github_branch     = "main"
 
-# 기존 Provider가 있으면 false
+# 기존 Provider를 별도로 관리하고 있다면 false
 create_github_oidc_provider = true
+
+# 실제 GitHub OIDC Claims 확인 후 변경
+github_oidc_subject = "repo:OWNER@OWNER_ID/REPOSITORY@REPO_ID:ref:refs/heads/main"
