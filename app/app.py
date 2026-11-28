@@ -301,6 +301,18 @@ if DATABASE_ENABLED:
         ) from None
 
 
+
+
+@app.get("/api/v1/info")
+def service_info():
+    """서비스의 공개 가능한 배포 정보를 반환한다."""
+    return {
+        "service": "ecs-commerce-api",
+        "version": os.getenv("APP_VERSION", "local"),
+        "platform": "AWS ECS Fargate",
+        "deployment": "GitHub Actions CI/CD"
+    }, 200
+
 if __name__ == "__main__":
     app.run(
         host="0.0.0.0",
