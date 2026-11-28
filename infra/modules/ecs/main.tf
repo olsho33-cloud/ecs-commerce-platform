@@ -59,7 +59,10 @@ resource "aws_ecs_task_definition" "api" {
       # Terraform 최초 배포에 사용되는 이미지
       image = var.image_uri
 
-      essential = true
+      essential      = true
+      volumesFrom    = []
+      systemControls = []
+      mountPoints    = []
 
       # Dockerfile에서 생성한 Non-root 사용자
       user = "10001:10001"
@@ -69,6 +72,7 @@ resource "aws_ecs_task_definition" "api" {
 
       linuxParameters = {
         capabilities = {
+          add  = []
           drop = ["ALL"]
         }
       }
@@ -246,7 +250,8 @@ resource "aws_ecs_service" "api" {
     # GitHub Actions가 변경한 Task Definition을
     # Terraform Apply가 이전 Revision으로 되돌리지 않도록 설정
     ignore_changes = [
-      task_definition
+      task_definition,
+      desired_count
     ]
   }
 
