@@ -1,0 +1,83 @@
+# ==========================================
+# Python
+# ==========================================
+
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+.ruff_cache/
+.mypy_cache/
+
+# ==========================================
+# Terraform
+# ==========================================
+
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfvars.json
+*.tfplan
+*.plan
+tfplan
+crash.log
+crash.*.log
+
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+.terraformrc
+terraform.rc
+
+# 실제 Backend 설정 제외
+backend.hcl
+
+# 재사용 가능한 예제 파일은 허용
+!*.tfvars.example
+!backend.hcl.example
+
+# Terraform Provider Lock 파일은 Git에서 관리
+!.terraform.lock.hcl
+
+# ==========================================
+# Secrets / Credentials
+# ==========================================
+
+.env
+.env.*
+!.env.example
+
+.aws/
+credentials
+credentials.json
+*.pem
+*.key
+*.p12
+*.pfx
+kubeconfig
+kubeconfig.*
+
+# ==========================================
+# Logs / Temporary Files
+# ==========================================
+
+*.log
+*.bak
+*.tmp
+*.swp
+tmp/
+
+# ==========================================
+# IDE / OS
+# ==========================================
+
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

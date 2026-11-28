@@ -1,0 +1,67 @@
+services:
+  db:
+    # [수정 가능] PostgreSQL 메이저 버전
+    image: postgres:16-alpine
+
+    environment:
+      POSTGRES_DB: commerce
+      POSTGRES_USER: commerceadmin
+
+      # 로컬 테스트 전용 비밀번호
+      # 실제 AWS에서는 사용하지 않음
+      POSTGRES_PASSWORD: local-dev-only-password
+
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+    # 외부 호스트에 DB 포트를 공개하지 않음
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U commerceadmin -d commerce
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    image: ecs-commerce-api:v2
+
+    build:
+      context: ./app
+      dockerfile: Dockerfile
+
+    ports:
+      - "127.0.0.1:5000:5000"
+
+    environment:
+      APP_ENV: local
+      APP_VERSION: "2.0.0"
+      DATABASE_ENABLED: "true"
+
+      # 참조: 위 services.db 서비스 이름
+      # Docker Compose 내부 DNS를 통해 연결
+      DB_HOST: db
+
+      DB_PORT: "5432"
+      DB_NAME: commerce
+      DB_USER: commerceadmin
+      DB_PASSWORD: local-dev-only-password
+      DB_SSLMODE: disable
+
+    depends_on:
+      db:
+        condition: service_healthy
+
+    read_only: true
+
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+
+    cap_drop:
+      - ALL
+
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  postgres_data:

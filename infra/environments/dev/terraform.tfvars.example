@@ -1,0 +1,54 @@
+# [수정 가능] AWS 환경
+aws_region  = "ap-northeast-2"
+aws_profile = null
+
+project_name = "ecs-commerce"
+environment  = "dev"
+
+# [수정 가능] 네트워크
+vpc_cidr = "10.20.0.0/16"
+
+availability_zones = [
+  "ap-northeast-2a",
+  "ap-northeast-2c"
+]
+
+# [수정 가능] ECS 리소스
+container_port = 5000
+task_cpu       = 256
+task_memory    = 512
+desired_count  = 1
+image_tag = "v3"
+
+log_retention_days = 7
+
+# [수정 가능] NAT Gateway 생성 여부
+enable_nat_gateway = true
+
+# PostgreSQL 포트
+database_port = 5432
+
+# ACM 인증서 연결 전까지 HTTPS 비활성화
+enable_https = false
+
+# [수정 가능] ALB 외부 접근 범위
+# 개인 실습 환경에서는 본인 Public IP/32 권장
+allowed_ingress_cidrs = ["0.0.0.0/0"]
+
+# ==========================================
+# RDS 설정
+# ==========================================
+
+db_name           = "commerce"
+db_username       = "commerceadmin"
+db_instance_class = "db.t4g.micro"
+db_engine_version = "16"
+
+# [수정 가능] 운영 환경에서는 true 권장
+db_multi_az = false
+
+# 실습 종료 시 false로 변경 후 삭제
+db_deletion_protection = true
+
+# ECR 이미지 보관 개수
+ecr_max_image_count = 10
