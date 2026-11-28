@@ -1,0 +1,473 @@
+name: ECS Commerce CI-CD
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "app/**"
+      - "scripts/ci/**"
+      - ".github/workflows/ci-cd.yml"
+
+  pull_request:
+    branches:
+      - main
+
+  workflow_dispatch:
+
+# 기본 GitHub Token 권한 최소화
+permissions:
+  contents: read
+
+# 동일 브랜치의 동시 실행 방지
+# 진행 중인 배포를 중간에 취소하지 않음
+concurrency:
+  group: ecs-commerce-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE_NAME: ecs-commerce-api
+
+jobs:
+
+  # ========================================
+  # JOB 1. Continuous Integration
+  # ========================================
+
+  ci:
+    name: Test, Build and Security Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: app/requirements-dev.txt
+
+      # ------------------------------------
+      # 1. Unit Test
+      # ------------------------------------
+
+      - name: Install Python Dependencies
+        working-directory: app
+        run: |
+          python -m pip install \
+            -r requirements-dev.txt
+
+      - name: Run Pytest
+        working-directory: app
+        env:
+          DATABASE_ENABLED: "false"
+        run: |
+          python -m pytest -v
+
+      # ------------------------------------
+      # 2. Image Tag
+      # ------------------------------------
+
+      - name: Generate Image Tag
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          IMAGE_TAG="${GITHUB_SHA:0:12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+          echo "IMAGE_TAG=$IMAGE_TAG" >> "$GITHUB_ENV"
+
+          echo "Image tag: $IMAGE_TAG"
+
+      # ------------------------------------
+      # 3. Docker Build
+      # ------------------------------------
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker Image
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # ECR Basic Scan 호환성을 위해
+          # OCI Image Index 대신 단일 플랫폼 이미지 생성
+          docker buildx build \
+            --platform linux/amd64 \
+            --provenance=false \
+            --sbom=false \
+            --load \
+            --tag "$IMAGE_NAME:$IMAGE_TAG" \
+            --file app/Dockerfile \
+            app/
+
+      # ------------------------------------
+      # 4. Container Smoke Test
+      # ------------------------------------
+
+      - name: Container Smoke Test
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          trap 'docker logs ci-api || true; docker rm -f ci-api || true' EXIT
+
+          docker run -d \
+            --name ci-api \
+            --read-only \
+            --tmpfs /tmp \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            -e DATABASE_ENABLED=false \
+            -e APP_VERSION="$IMAGE_TAG" \
+            -p 127.0.0.1:5000:5000 \
+            "$IMAGE_NAME:$IMAGE_TAG"
+
+          for attempt in $(seq 1 20); do
+
+            if curl -fsS \
+              http://127.0.0.1:5000/health; then
+
+              curl -fsS \
+                http://127.0.0.1:5000/ready
+
+              curl -fsS \
+                http://127.0.0.1:5000/api/v1/orders
+
+              exit 0
+            fi
+
+            sleep 2
+
+          done
+
+          exit 1
+
+      # ------------------------------------
+      # 5. Image Vulnerability Scan
+      # ------------------------------------
+
+      - name: Trivy Vulnerability Scan
+        uses: aquasecurity/trivy-action@0.33.1
+        with:
+          scan-type: image
+          image-ref: ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
+          format: table
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      # ------------------------------------
+      # 6. SBOM
+      # ------------------------------------
+
+      - name: Generate CycloneDX SBOM
+        uses: aquasecurity/trivy-action@0.33.1
+        with:
+          scan-type: image
+          image-ref: ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
+          format: cyclonedx
+          output: sbom.cdx.json
+          exit-code: "0"
+
+      - name: Upload SBOM
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-${{ env.IMAGE_TAG }}
+          path: sbom.cdx.json
+          retention-days: 7
+
+      # ------------------------------------
+      # 7. 검증된 이미지 전달
+      # ------------------------------------
+
+      - name: Save Verified Docker Image
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: |
+          docker save "$IMAGE_NAME:$IMAGE_TAG" \
+            | gzip > verified-image.tar.gz
+
+      - name: Upload Verified Docker Image
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: verified-docker-image
+          path: verified-image.tar.gz
+          retention-days: 1
+          compression-level: 0
+
+
+  # ========================================
+  # JOB 2. Continuous Deployment
+  # ========================================
+
+  deploy:
+    name: Deploy to ECS Fargate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    # CI 성공 후에만 배포
+    needs: ci
+
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+
+    # AWS OIDC 인증 권한은 배포 Job에만 부여
+    permissions:
+      contents: read
+      id-token: write
+
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+      EXPECTED_OIDC_SUBJECT: ${{ vars.AWS_OIDC_SUBJECT }}
+      ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+      ECS_CLUSTER: ${{ vars.ECS_CLUSTER }}
+      ECS_SERVICE: ${{ vars.ECS_SERVICE }}
+      ECS_TASK_FAMILY: ${{ vars.ECS_TASK_FAMILY }}
+      ECS_CONTAINER_NAME: ${{ vars.ECS_CONTAINER_NAME }}
+      APP_URL: ${{ vars.APP_URL }}
+
+    steps:
+
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Generate Image Tag
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          IMAGE_TAG="${GITHUB_SHA:0:12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+          echo "IMAGE_TAG=$IMAGE_TAG" >> "$GITHUB_ENV"
+
+      # ------------------------------------
+      # 1. 검증된 이미지 다운로드
+      # ------------------------------------
+
+      - name: Download Verified Docker Image
+        uses: actions/download-artifact@v4
+        with:
+          name: verified-docker-image
+
+      - name: Load Verified Docker Image
+        run: |
+          gzip -dc verified-image.tar.gz | docker load
+
+          docker image inspect \
+            "$IMAGE_NAME:$IMAGE_TAG" > /dev/null
+
+      # ------------------------------------
+      # 2. OIDC Claims 검증
+      # ------------------------------------
+
+      - name: Verify OIDC Claims
+        run: |
+          python3 scripts/ci/verify_oidc.py
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: ecs-commerce-deploy
+          role-duration-seconds: 3600
+          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
+          unset-current-credentials: true
+
+      - name: Verify AWS Identity
+        run: |
+          aws sts get-caller-identity
+
+      # ------------------------------------
+      # 3. ECR Login
+      # ------------------------------------
+
+      - name: Login to Amazon ECR
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          REGISTRY="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+
+          aws ecr get-login-password \
+            --region "$AWS_REGION" \
+            | docker login \
+                --username AWS \
+                --password-stdin "$REGISTRY"
+
+          echo "ECR_REGISTRY=$REGISTRY" >> "$GITHUB_ENV"
+
+      # ------------------------------------
+      # 4. ECR Image Push
+      # ------------------------------------
+
+      - name: Push Verified Image to ECR
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          IMAGE_URI="${ECR_REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}"
+
+          docker tag \
+            "$IMAGE_NAME:$IMAGE_TAG" \
+            "$IMAGE_URI"
+
+          docker push "$IMAGE_URI"
+
+          echo "IMAGE_URI=$IMAGE_URI" >> "$GITHUB_ENV"
+
+      - name: Verify ECR Image
+        run: |
+          aws ecr describe-images \
+            --repository-name "$ECR_REPOSITORY" \
+            --image-ids imageTag="$IMAGE_TAG" \
+            --query 'imageDetails[].{Tags:imageTags,Digest:imageDigest}' \
+            --output table
+
+      # ------------------------------------
+      # 5. 현재 Task Definition 조회
+      # ------------------------------------
+
+      - name: Download Current Task Definition
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          CURRENT_TASK_ARN=$(aws ecs describe-services \
+            --cluster "$ECS_CLUSTER" \
+            --services "$ECS_SERVICE" \
+            --query 'services[0].taskDefinition' \
+            --output text)
+
+          echo "Current task: $CURRENT_TASK_ARN"
+
+          echo "PREVIOUS_TASK_ARN=$CURRENT_TASK_ARN" \
+            >> "$GITHUB_ENV"
+
+          aws ecs describe-task-definition \
+            --task-definition "$CURRENT_TASK_ARN" \
+            > current-task-definition.json
+
+          ACTUAL_FAMILY=$(jq -r \
+            '.taskDefinition.family' \
+            current-task-definition.json)
+
+          test "$ACTUAL_FAMILY" = "$ECS_TASK_FAMILY"
+
+      # ------------------------------------
+      # 6. 새로운 Revision 생성
+      # ------------------------------------
+
+      - name: Prepare New Task Definition
+        run: |
+          python3 scripts/ci/prepare_task_definition.py
+
+      - name: Register New Task Definition
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          NEW_TASK_ARN=$(aws ecs register-task-definition \
+            --cli-input-json file://new-task-definition.json \
+            --query 'taskDefinition.taskDefinitionArn' \
+            --output text)
+
+          echo "NEW_TASK_ARN=$NEW_TASK_ARN" >> "$GITHUB_ENV"
+
+          echo "New task: $NEW_TASK_ARN"
+
+      # ------------------------------------
+      # 7. ECS Rolling Deployment
+      # ------------------------------------
+
+      - name: Deploy New Task Definition
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          aws ecs update-service \
+            --cluster "$ECS_CLUSTER" \
+            --service "$ECS_SERVICE" \
+            --task-definition "$NEW_TASK_ARN" \
+            --query 'service.{Name:serviceName,TaskDefinition:taskDefinition}' \
+            --output table
+
+      - name: Wait for ECS Service Stability
+        run: |
+          aws ecs wait services-stable \
+            --cluster "$ECS_CLUSTER" \
+            --services "$ECS_SERVICE"
+
+      # ------------------------------------
+      # 8. 자동 롤백 여부 확인
+      # ------------------------------------
+
+      - name: Verify Active Task Definition
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ACTIVE_TASK_ARN=$(aws ecs describe-services \
+            --cluster "$ECS_CLUSTER" \
+            --services "$ECS_SERVICE" \
+            --query 'services[0].taskDefinition' \
+            --output text)
+
+          echo "Expected: $NEW_TASK_ARN"
+          echo "Active:   $ACTIVE_TASK_ARN"
+
+          if [ "$ACTIVE_TASK_ARN" != "$NEW_TASK_ARN" ]; then
+            echo "Deployment failed or was rolled back."
+            exit 1
+          fi
+
+      # ------------------------------------
+      # 9. ALB 및 Application 검증
+      # ------------------------------------
+
+      - name: Verify Application Deployment
+        run: |
+          bash scripts/ci/verify_deployment.sh
+
+      # ------------------------------------
+      # 10. 배포 결과 기록
+      # ------------------------------------
+
+      - name: Deployment Summary
+        run: |
+          {
+            echo "## ECS Deployment Successful"
+            echo ""
+            echo "- Image: $IMAGE_URI"
+            echo "- Cluster: $ECS_CLUSTER"
+            echo "- Service: $ECS_SERVICE"
+            echo "- Previous Task: $PREVIOUS_TASK_ARN"
+            echo "- New Task: $NEW_TASK_ARN"
+            echo "- Application: $APP_URL"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: ECS Failure Diagnostics
+        if: failure()
+        run: |
+          aws ecs describe-services \
+            --cluster "$ECS_CLUSTER" \
+            --services "$ECS_SERVICE" \
+            --query 'services[0].events[0:10].[createdAt,message]' \
+            --output table || true
+
+      - name: Logout from ECR
+        if: always()
+        run: |
+          if [ -n "${ECR_REGISTRY:-}" ]; then
+            docker logout "$ECR_REGISTRY" || true
+          fi
